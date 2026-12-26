@@ -2,7 +2,7 @@
 // @name           ac-predictor-zh
 // @name:ja        ac-predictor-zh
 // @namespace      https://github.com/zyx201207/ac-predictor-zh
-// @version        3.1.2
+// @version        3.1.3
 // @license        MIT
 // @description    在AtCoder比赛中预测rating变化 (由zyx2012翻译为简体中文并添加扩展功能）
 // @description:en predicting rating changes during the AtCoder Contests (Translated to Chinese by zyx2012 and add extension functions）
@@ -575,8 +575,8 @@ async function reconstructAPerfs(manifest, contestScreenName) {
 
 async function getAPerfs(contestScreenName) {
     const orgresult = await fetch(`https://data.ac-predictor.com/aperfs/${contestScreenName}.json`);
-    if (result.ok)
-        return await result.json();
+    if (orgresult.ok)
+        return await orgresult.json();//*/
     const cached = aperfCache.get(contestScreenName);
     if (cached && Date.now() - cached.fetchedAt < aperfFreshMs) return cached.data;
     if (aperfRequests.has(contestScreenName)) return aperfRequests.get(contestScreenName);
