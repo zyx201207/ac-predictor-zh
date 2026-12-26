@@ -2,7 +2,7 @@
 // @name           ac-predictor-zh
 // @name:ja        ac-predictor-zh
 // @namespace      https://github.com/zyx201207/ac-predictor-zh
-// @version        2.0.12.7
+// @version        3.1.0
 // @license        MIT
 // @description    在AtCoder比赛中预测rating变化 (由zyx2012翻译为简体中文并添加扩展功能）
 // @description:en predicting rating changes during the AtCoder Contests (Translated to Chinese by zyx2012 and add extension functions）
@@ -348,11 +348,127 @@ getTranslation("config_useSecondStyle_description"),
     }
 }
 
+// ==================== GuessAPerfObj（共享实例版） ====================
+
+class GuessAPerfObj {
+    static unpositivize(r) { return r >= 400 ? r : 400 + 400 * Math.log(r / 400); }
+
+    static resolveDefaultAPerf(contestId, startTime) {
+        const m = contestId.match(/^(abc|arc|agc)(\d+)$/);
+        if (!m) return 1000;
+        const type = m[1], num = parseInt(m[2], 10);
+        if (type === 'abc') {
+            if (startTime instanceof Date) return startTime >= new Date('2025-11-01T00:00:00+09:00') ? 1200 : 800;
+            return num >= 430 ? 1200 : 800;
+        }
+        if (type === 'arc') return 1000;
+        if (type === 'agc') return 1200;
+        return 1000;
+    }
+
+    static hasOwn(obj, key) { return Object.prototype.hasOwnProperty.call(obj, key); }
+
+    static async fetchJSON(url, timeoutMs = 8000) {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+        try {
+            const r = await fetch(url, { signal: ctrl.signal, credentials: 'include' });
+            if (!r.ok) throw new Error(`HTTP ${r.status}`);
+            return await r.json();
+        } finally {
+            clearTimeout(timer);
+        }
+    }
+
+    constructor() {
+        this._cache = new Map(); // contestId -> { promise, result }
+    }
+
+    async _fetchStartTime(contestId) {
+        try {
+            const list = await GuessAPerfObj.fetchJSON('https://data.ac-predictor.com/contest-details.json');
+            const d = list.find(x => x.contestScreenName === contestId);
+            return d && typeof d.startTime === 'number' ? new Date(d.startTime * 1000) : null;
+        } catch { return null; }
+    }
+
+    async _fetchStandings(contestId) {
+        return GuessAPerfObj.fetchJSON(`https://atcoder.jp/contests/${contestId}/standings/json`);
+    }
+
+    async _fetchAPerfs(contestId) {
+        return GuessAPerfObj.fetchJSON(`https://data.ac-predictor.com/aperfs/${contestId}.json`);
+    }
+
+    async _compute(contestId) {
+        const [startTime, sd, aperfs] = await Promise.all([
+            this._fetchStartTime(contestId),
+            this._fetchStandings(contestId),
+            this._fetchAPerfs(contestId).catch(() => ({})),
+        ]);
+
+        const defaultAPerf = GuessAPerfObj.resolveDefaultAPerf(contestId, startTime);
+        const list = sd.StandingsData || [];
+        const result = {};
+
+        for (let i = 0; i < list.length; i++) {
+            const d = list[i];
+            if (!d.IsRated) continue;
+
+            let aperf;
+            if (GuessAPerfObj.hasOwn(aperfs, d.UserScreenName)) aperf = aperfs[d.UserScreenName];
+            else if (d.OldRating > 0) aperf = GuessAPerfObj.unpositivize(d.OldRating);
+            else aperf = defaultAPerf;
+
+            result[d.UserScreenName] = aperf;
+        }
+
+        return result;
+    }
+
+    /**
+     * 获取指定比赛的 { 用户名: APerf }
+     * 同一实例可服务多场比赛，按 contestId 缓存
+     */
+    async get(contestId) {
+        if (!contestId) throw new Error('contestId required');
+        let entry = this._cache.get(contestId);
+        if (entry && entry.result) return entry.result;
+
+        if (!entry) {
+            entry = { promise: null, result: null };
+            this._cache.set(contestId, entry);
+        }
+
+        if (!entry.promise) {
+            entry.promise = this._compute(contestId).then(res => {
+                entry.result = res;
+                return res;
+            }).catch(err => {
+                entry.promise = null; // 失败允许重试
+                throw err;
+            });
+        }
+        return entry.promise;
+    }
+
+    /** 清除某场或全部缓存 */
+    clear(contestId) {
+        if (contestId) this._cache.delete(contestId);
+        else this._cache.clear();
+    }
+}
+
+let guessAPerf = new GuessAPerfObj();
+
 async function getAPerfs(contestScreenName) {
-    const result = await fetch(`https://data.ac-predictor.com/aperfs/${contestScreenName}.json`);
+    const result = await fetch(`http://127.0.0.1:54321/aperfs/${contestScreenName}.json`, {
+    targetAddressSpace: 'loopback'
+});
     if (!result.ok) {
-        EManager.addErrorMessage("aperfs 获取失败");
+        EManager.addErrorMessage(`aperfs 获取失败，回退到低精度猜测模式，详见<a href="https://ac-predictor-zh.xo.je">https://ac-predictor-zh.xo.je</a>`);
         EManager.print();
+        return guessAPerf.get(contestScreenName);
         throw new Error(`aperfs 获取失败: ${result.status}`);
     }
     return await result.json();
@@ -1567,14 +1683,8 @@ async function getResultsBeforeContest(contestScreenName) {
             throw new Error(`比赛结果获取失败: ${result.status}`);
         }
 
-        const results = await result.text();
-        let strs = "\"StandingsData\":"
-        let Results = results.substring(results.indexOf(strs) + strs.length);
-        Results = Results.substring(0,Results.length - 18);
-
-        const data = JSON.parse(Results);
-//        alert(Object.prototype.toString.call(data).slice(8, -1));
-        cache$2.set(contestScreenName, data);
+        const results = await result.json();
+        cache$2.set(contestScreenName, results.StandingsData);
     }
     return new ResultsWrapper(cache$2.get(contestScreenName));
 }
@@ -1868,7 +1978,8 @@ class StandingsPageController {
             }
             return ;
         }
-        if (standings.data.Fixed && getConfig("useResults")) {
+        if (standings.data.Fixed && getConfig("useResults")) {/*/
+        if (false){//*/
             try {
                 const results = await getResults(this.contestDetails.contestScreenName);
                 if (results.data.length === 0) {
